@@ -37,9 +37,17 @@ It exits 2 if the signature check fails; the report is still written and says so
 The signature covers the exact bytes of the `.jsonld`, so the check needs the original file
 (a copy re-saved or extracted as text, even with an extra trailing newline, will fail).
 
-`example/REPORT-sivacor-225041.md` (pure TRACE) and `example/REPORT-sivacor-225041-sivacor-vocab.md`
-(with the SIVACOR vocabulary) are the outputs for one example TRO (three workflow steps).
-`make-report.py -t <template>` chooses the template.
+`example/tro/` holds a sample TRO (declaration, signature and timestamp) from one SIVACOR run
+(an R step and the pruning step). `example/REPORT-aearep-10349.md` (pure TRACE) and
+`example/REPORT-aearep-10349-sivacor-vocab.md` (with the SIVACOR vocabulary) were made from it,
+in `example/`, with:
+
+    python ../make-report.py tro/tro-6ace1f5f94d09ede0a87cf07.jsonld \
+        -t ../human-readable-report.jinja2 -o REPORT-aearep-10349.md \
+        --trs-key-wkd admin@sivacor.org --fingerprint F7DB48539F207AD4612DC408D8BB2071862AFF4A
+
+(and the same with `-t ../human-readable-report-sivacor.jinja2`). `make-report.py -t <template>`
+chooses the template.
 Requires Graphviz `dot` (tro-utils draws the workflow diagram even though this template does not use it).
 
 Sections: at a glance (steps, durations, signature, internet isolation) · 1. system description
