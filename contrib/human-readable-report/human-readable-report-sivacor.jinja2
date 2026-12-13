@@ -1,0 +1,594 @@
+{#-
+  Human-readable TRO report for tro-utils  (tro-utils report -t <this file> -o REPORT.md)
+  SIVACOR variant: the pure-TRACE report (human-readable-report.jinja2) plus
+  what the TRO records in the SIVACOR vocabulary (sivacor:, see
+  https://vocabulary.sivacor.org/0.1/). Nothing comes from outside the TRO.
+
+  Self-contained: needs only the context tro-utils already passes to the
+  default template (`tro`), no extra filters or Jinja extensions.
+    tro["arrangements"][id] -> {name, artifacts: {path: {hash}}}
+    tro["trps"]              -> [{id, description, accessed, contributed, started, ended}]
+    tro["trov:..."], ["schema:..."]  the raw first @graph node of the TRO
+
+  Everything shown comes from the TRO, read through the TRACE vocabulary
+  (trov:, schema:) and the SIVACOR vocabulary (sivacor:). The run settings
+  (sivacor:DockerRunArgs) are a JSON string, read with plain string splitting
+  since a bare Jinja Template has no JSON filter; each field is optional and
+  silently omitted when it cannot be found. Environment variables and host
+  paths in the run settings are deliberately NOT shown (they can name licence
+  servers and internal machines). Fields in any other vocabulary are only
+  counted, as in the pure-TRACE report.
+
+  Optional: `verification`, set by make-report.py after running
+  `tro-utils verify-signature` ({command, output, exit_code, ok, key_source,
+  embedded_key, fingerprint_pinned, checked_at, tro_utils_version, ...}).
+  Without it the report says the signature was not checked.
+
+  Status of each file is always shown with BOTH a coloured square (Okabe-Ito
+  inspired, colour-blind-safe pairing blue/orange/vermillion) AND a distinct
+  symbol and a word, so colour is never the only carrier of meaning.
+-#}
+{#- ============================ helpers ============================ -#}
+{%- set ST = {
+  "added":     {"glyph": "🟦 ＋", "label": "added",     "color": "#0072B2"},
+  "changed":   {"glyph": "🟧 ≠",  "label": "changed",   "color": "#E69F00"},
+  "removed":   {"glyph": "🟥 ✕",  "label": "removed",   "color": "#D55E00"},
+  "unchanged": {"glyph": "⬜ =",  "label": "unchanged", "color": "#666666"}
+} -%}
+{#- What the system CAN do (section 1) ... -#}
+{%- set CAP = {
+  "CanIsolateEnvironment": "Runs each step in an isolated environment",
+  "CanProvideInternetIsolation": "Can cut the step off from the internet",
+  "CanRecordInternetAccess": "Records any internet access made by a step",
+  "CanPreventAuthorIntervention": "Prevents the author from intervening while a step runs",
+  "CanEnforceCapabilitiesTechnically": "Enforces the above by technical means, not by policy"
+} -%}
+{#- ... and what it attests it DID for one step (section 3), keyed by the capability that warrants it -#}
+{%- set CAP_STEP = {
+  "CanIsolateEnvironment": "Ran in an isolated environment",
+  "CanProvideInternetIsolation": "Was cut off from the internet",
+  "CanRecordInternetAccess": "Internet access was recorded",
+  "CanPreventAuthorIntervention": "Ran without intervention by the author",
+  "CanEnforceCapabilitiesTechnically": "The above were enforced technically"
+} -%}
+{#- capability as a noun, for "not attested" lines -#}
+{%- set CAP_NOUN = {
+  "CanIsolateEnvironment": "Environment isolation",
+  "CanProvideInternetIsolation": "Internet isolation",
+  "CanRecordInternetAccess": "Recording of internet access",
+  "CanPreventAuthorIntervention": "Prevention of author intervention",
+  "CanEnforceCapabilitiesTechnically": "Technical enforcement"
+} -%}
+{%- set MIME = {
+  "application/pdf": "PDF",
+  "text/x-tex": "LaTeX",
+  "image/png": "PNG image",
+  "image/jpeg": "JPEG image",
+  "text/csv": "CSV",
+  "text/plain": "plain text",
+  "application/octet-stream": "binary",
+  "application/zip": "ZIP archive"
+} -%}
+
+{#- Types whose role (code, data, output, log) cannot be told from the MIME type -#}
+{%- set POSSIBLY = {
+  "plain text": "possibly code, logs or data",
+  "binary": "possibly data",
+  "unknown": "type not recorded correctly"
+} -%}
+{%- set EXT = "‡" -%}
+
+{#- "arrangement 2 “After executing workflow step 2”" -#}
+{%- macro arr_label(id) -%}
+arrangement {{ id.split("/")[-1] }} “{{ tro["arrangements"][id].name if id in tro["arrangements"] else "?" }}”
+{%- endmacro -%}
+
+{#- Render a collapsed list of paths, with a status symbol, under a summary line -#}
+{%- macro path_list(label, paths, status) -%}
+{%- if paths | length > 0 %}
+<details>
+<summary>{{ ST[status].glyph }} {{ label }} ({{ paths | length }})</summary>
+
+{% for p in paths | sort -%}
+- {{ ST[status].glyph }} `{{ p }}`
+{% endfor %}
+</details>
+{% endif -%}
+{%- endmacro -%}
+
+{#- Render one arrangement's complete file list, aligned against a previous
+    arrangement (or none). Removed files appear as a struck-through gap. -#}
+{%- macro full_list(cur, prev, types, arr_id) -%}
+{%- set gone = [] -%}
+{%- if prev is not none -%}
+  {%- for p in prev.keys() if p not in cur -%}{%- set _ = gone.append(p) -%}{%- endfor -%}
+{%- endif -%}
+<details>
+<summary>Complete file list of {{ arr_label(arr_id) }} ({{ cur | length }} files{% if gone %}, {{ gone | length }} removed shown as gaps{% endif %})</summary>
+
+| Status | File |{% if has_types %} Type |{% endif %} Hash (first 12) |
+| :----: | ---- |{% if has_types %} ---- |{% endif %} --------------- |
+{%- for p in (cur.keys() | list + gone) | sort %}
+  {%- if p in cur %}
+    {%- if prev is none %}{% set s = "none" %}
+    {%- elif p not in prev %}{% set s = "added" %}
+    {%- elif prev[p].hash != cur[p].hash %}{% set s = "changed" %}
+    {%- else %}{% set s = "unchanged" %}{% endif %}
+| {% if s == "none" %}·{% else %}<span style="color:{{ ST[s].color }}">{{ ST[s].glyph }}</span>{% endif %} | `{{ p }}` |{% if has_types %} {{ mime_label(types.get(p, "")) }} |{% endif %} `{{ cur[p].hash.split(":")[-1][:12] }}` |
+  {%- else %}
+| <span style="color:{{ ST.removed.color }}">{{ ST.removed.glyph }}</span> | ~~`{{ p }}`~~ |{% if has_types %} |{% endif %} *(gap: removed)* |
+  {%- endif %}
+{%- endfor %}
+
+</details>
+{%- endmacro -%}
+
+{#- A friendly name for a MIME type. Values that are clearly tool errors
+    (e.g. "application/x-decompression-error-...") are shown as unknown. -#}
+{%- macro mime_label(m) -%}
+{%- if not m or "error" in m -%}unknown
+{%- else -%}{{ MIME.get(m, m) }}{%- endif -%}
+{%- endmacro -%}
+
+{#- "31 PDF, 23 LaTeX, ..." for a list of paths -#}
+{%- macro type_summary(paths, types) -%}
+{%- set counts = {} -%}
+{%- for p in paths -%}
+  {%- set k = mime_label(types.get(p, "")) | string -%}
+  {%- set _ = counts.update({k: counts.get(k, 0) + 1}) -%}
+{%- endfor -%}
+{%- for k, n in counts | dictsort(by="value", reverse=true) -%}
+{{ n }} {{ k }}{% if k in POSSIBLY %} ({{ POSSIBLY[k] }}){% endif %}{{ ", " if not loop.last }}
+{%- endfor -%}
+{%- endmacro -%}
+
+{#- Files whose type is ambiguous, counted by file extension, under a drop-down -#}
+{%- macro ambiguous_ext(paths, types) -%}
+{%- set counts = {} -%}
+{%- for p in paths if (mime_label(types.get(p, "")) | string) in POSSIBLY -%}
+  {%- set name = p.split("/")[-1] -%}
+  {%- set e = ("." ~ name.rsplit(".", 1)[1] | lower) if ("." in name and not name.startswith(".")) or name.count(".") > 1 else "(no extension)" -%}
+  {%- set k = e ~ " — " ~ (mime_label(types.get(p, "")) | string) -%}
+  {%- set _ = counts.update({k: counts.get(k, 0) + 1}) -%}
+{%- endfor -%}
+{%- if counts %}
+<details>
+<summary>Files of ambiguous type, by extension ({{ counts.values() | sum }})</summary>
+
+| Extension — recorded type | Files |
+| ------------------------- | ----: |
+{%- for k, n in counts | dictsort %}
+| `{{ k.split(" — ")[0] }}` — {{ k.split(" — ")[1] }} | {{ n }} |
+{%- endfor %}
+
+</details>
+{% endif -%}
+{%- endmacro -%}
+
+{#- Seconds since midnight (plus 86400 per day after `day0`) of an ISO time -#}
+{%- macro secs(iso, day0) -%}
+{%- set t = iso[11:] -%}
+{%- set sec = t[6:].split("Z")[0].split("+")[0].split("-")[0] -%}
+{{ (t[0:2] | int) * 3600 + (t[3:5] | int) * 60 + (sec | float) + (86400 if iso[:10] != day0 else 0) }}
+{%- endmacro -%}
+{%- macro bytes(n) -%}
+{%- set n = n | float -%}
+{%- if n >= 1073741824 -%}{{ (n / 1073741824) | round(1) }} GiB
+{%- else -%}{{ (n / 1048576) | round | int }} MiB{%- endif -%}
+{%- endmacro -%}
+{#- Pull single fields out of a JSON string (sivacor:DockerRunArgs) -#}
+{%- macro jstr(s, key) -%}
+{%- set k = '"' ~ key ~ '": "' -%}
+{%- if k in s -%}{{ s.split(k)[1].split('", "')[0].split('"}')[0].replace('\\"', '"') }}{%- endif -%}
+{%- endmacro -%}
+{%- macro jraw(s, key) -%}
+{%- set k = '"' ~ key ~ '": ' -%}
+{%- if k in s -%}{{ s.split(k)[1].split(",")[0].split("}")[0].strip() }}{%- endif -%}
+{%- endmacro -%}
+{%- macro duration(a, b) -%}
+{%- if a and b -%}
+{%- set d = (secs(b, a[:10]) | float) - (secs(a, a[:10]) | float) -%}
+{%- if d < 0.1 -%}under 0.1 s
+{%- elif d < 90 -%}{{ d | round(1) }} s
+{%- elif d < 5400 -%}{{ (d // 60) | int }} min {{ (d % 60) | round | int }} s
+{%- else -%}{{ (d // 3600) | int }} h {{ ((d % 3600) // 60) | int }} min{%- endif -%}
+{%- endif -%}
+{%- endmacro -%}
+{#- ====================== data preparation ======================== -#}
+{%- set arrs = tro["arrangements"] -%}
+{%- set ids = arrs.keys() | list -%}
+{%- set first_id = ids | first -%}
+{%- set last_id = ids | last -%}
+{%- set trs = tro["trov:wasAssembledBy"] -%}
+{#- The TRS is a schema:Organization; fall back to the older trov: spellings. -#}
+{%- set owner = trs.get("schema:owner", trs.get("trov:owner", "")) -%}
+{%- set creator = tro.get("schema:creator", "") -%}
+{%- set raw_perfs = tro.get("trov:hasPerformance", []) -%}
+{%- set std = ("trov", "schema", "rdfs", "rdf", "xsd", "@id", "@type") -%}
+{%- set perf_by_id = {} -%}
+{%- for rp in raw_perfs -%}{%- set _ = perf_by_id.update({rp["@id"]: rp}) -%}{%- endfor -%}
+
+{#- capability id -> capability name -#}
+{%- set cap_by_id = {} -%}
+{%- for cap in trs.get("trov:hasCapability", []) -%}
+  {%- set _ = cap_by_id.update({cap["@id"]: cap.get("@type", "") | replace("trov:", "")}) -%}
+{%- endfor -%}
+{%- set has_net_cap = "CanProvideInternetIsolation" in cap_by_id.values() | list -%}
+
+{#- arrangement id -> {path: MIME type}, from the composition -#}
+{%- set comp = tro.get("trov:hasComposition", {}) -%}
+{%- set mime_by_art = {} -%}
+{%- for a in comp.get("trov:hasArtifact", []) -%}
+  {%- set _ = mime_by_art.update({a["@id"]: a.get("trov:mimeType", "")}) -%}
+{%- endfor -%}
+{#- tro-utils fills in application/octet-stream when a TRO records no type,
+    so only show types if at least one artifact has a real one. -#}
+{%- set has_types = mime_by_art.values() | reject("in", ["", "application/octet-stream"]) | list | length > 0 -%}
+{%- set types_by_arr = {} -%}
+{%- for ra in tro.get("trov:hasArrangement", []) -%}
+  {%- set d = {} -%}
+  {%- for loc in ra.get("trov:hasArtifactLocation", []) -%}
+    {%- set _ = d.update({loc["trov:path"]: mime_by_art.get(loc.get("trov:artifact", {}).get("@id"), "")}) -%}
+  {%- endfor -%}
+  {%- set _ = types_by_arr.update({ra["@id"]: d}) -%}
+{%- endfor -%}
+
+{#- Per step: what it read and wrote, what it attests, how it was run.
+    Built once here so "At a glance" and section 3 agree. -#}
+{%- set steps = [] -%}
+{%- for trp in tro["trps"] -%}
+  {%- set raw = perf_by_id.get(trp.id, {}) -%}
+  {%- set i = loop.index0 -%}
+  {%- set acc = raw.get("trov:accessedArrangement", {}) -%}
+  {%- set con = raw.get("trov:contributedToArrangement", {}) -%}
+  {%- set acc = acc[0] if acc is sequence and acc is not mapping and acc else acc -%}
+  {%- set con = con[0] if con is sequence and con is not mapping and con else con -%}
+  {%- set prev_id = acc.get("trov:arrangement", {}).get("@id") if acc is mapping else none -%}
+  {%- set cur_id = con.get("trov:arrangement", {}).get("@id") if con is mapping else none -%}
+  {%- set prev_id = prev_id if prev_id in arrs else (ids[i] if i < ids | length else none) -%}
+  {%- set cur_id = cur_id if cur_id in arrs else (ids[i + 1] if i + 1 < ids | length else none) -%}
+  {%- set attested = [] -%}
+  {%- set attr_types = [] -%}
+  {%- for a in raw.get("trov:hasPerformanceAttribute", []) -%}
+    {%- set _ = attr_types.append(a.get("@type", "") | replace("trov:", "")) -%}
+    {%- set cid = a.get("trov:warrantedBy", {}).get("@id") -%}
+    {%- if cid in cap_by_id -%}{%- set _ = attested.append(cap_by_id[cid]) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set missing = [] -%}
+  {%- for c in cap_by_id.values() if c not in attested -%}{%- set _ = missing.append(c) -%}{%- endfor -%}
+  {%- set nx = namespace(n=0) -%}
+  {%- for k in raw.keys() if k.split(":")[0] not in std and k.split(":")[0] != "sivacor" -%}{%- set nx.n = nx.n + 1 -%}{%- endfor -%}
+  {%- set _ = steps.append({
+      "trp": trp, "prev_id": prev_id, "cur_id": cur_id,
+      "attested": attested, "attr_types": attr_types, "missing": missing,
+      "n_ext": nx.n, "raw": raw,
+      "args": raw.get("sivacor:DockerRunArgs", "") or "",
+      "image": (raw.get("sivacor:ImageRepoTags") or [""])[0],
+      "net_off": jraw(raw.get("sivacor:DockerRunArgs", "") or "", "network_disabled") | string,
+      "net_isolated": "CanProvideInternetIsolation" in attested
+  }) -%}
+{%- endfor -%}
+{#- extension vocabularies in use, for the marker legend -#}
+{%- set ext_prefixes = [] -%}
+{%- for k in (trs.keys() | list) + (raw_perfs | map("list") | sum(start=[])) if ":" in k and k.split(":")[0] not in std and k.split(":")[0] not in ext_prefixes -%}
+  {%- set _ = ext_prefixes.append(k.split(":")[0]) -%}
+{%- endfor -%}
+{%- set open_net = steps | rejectattr("net_isolated") | list -%}
+
+# TRACE report: {{ tro.get("schema:name", "Transparent Research Object") }}
+
+*A human-readable account of what a TRACE system recorded about a computation, derived from the signed, machine-readable TRO. See [How to verify](#how-to-verify-this-archive) at the end.*
+
+**Legend.** Status of a file relative to the arrangement before it:
+{{ ST.added.glyph }} {{ ST.added.label }} &nbsp;·&nbsp;
+{{ ST.changed.glyph }} {{ ST.changed.label }} (same path, different content) &nbsp;·&nbsp;
+{{ ST.removed.glyph }} {{ ST.removed.label }} (shown as a struck-through gap) &nbsp;·&nbsp;
+{{ ST.unchanged.glyph }} {{ ST.unchanged.label }}.
+Colour is always paired with a symbol and a word.
+{%- if ext_prefixes %}
+{{ EXT }} marks information recorded in the TRO in the [SIVACOR vocabulary](https://vocabulary.sivacor.org/0.1/) (`sivacor:` fields), not in the TRACE vocabulary.
+{%- endif %}
+Arrangements are numbered as in the TRO (`arrangement/0`, `arrangement/1`, …).
+
+## At a glance
+
+- **{{ steps | length }} workflow step{{ "s" if steps | length != 1 }}**, from {{ (tro["trps"][0].started or "?")[:19] | replace("T", " ") }} to {{ (tro["trps"][-1].ended or "?")[:19] | replace("T", " ") }} ({{ duration(tro["trps"][0].started, tro["trps"][-1].ended) or "duration unknown" }}).
+- **Files:** {{ arrs[first_id].artifacts | length }} in the submitted package, {{ arrs[last_id].artifacts | length }} at the end.
+{%- if verification is defined %}
+- **Signature:** {% if verification.ok %}✓ valid, checked against the TRS's public key {{ verification.key_source }}{% if verification.fingerprint_pinned %}, whose fingerprint matches the one given{% elif verification.embedded_key %}; this shows the TRO is intact but not who signed it{% endif %}{% else %}✗ **check failed**{% endif %} (checked {{ verification.checked_at }}; see [How to verify](#how-to-verify-this-archive)).
+{%- else %}
+- **Signature:** not checked when this report was generated; see [How to verify](#how-to-verify-this-archive).
+{%- endif %}
+{%- for s in steps %}
+- **Step {{ loop.index }}** (“{{ s.trp.description }}”{% if s.image %}, container `{{ s.image }}` {{ EXT }}{% endif %}): {{ duration(s.trp.started, s.trp.ended) or "duration unknown" }};
+  {%- if s.net_isolated %} 🔒 internet isolation attested.
+  {%- elif s.net_off == "false" %} ⚠️ internet isolation not attested, so not enforced; **network access was enabled** {{ EXT }}.
+  {%- else %} internet isolation not attested, so not enforced.{% endif %}
+{%- endfor %}
+{%- if open_net and has_net_cap %}
+
+> ⚠️ **Note on internet access.** This system *can* cut steps off from the internet (see section 1), but it did not attest doing so for {{ "any" if open_net | length == steps | length else "every" }} step. Absent that attestation, isolation was not enforced. Results may depend on material downloaded during the run (for example software packages) that is not part of this archive.
+{%- endif %}
+
+## 1. System description
+
+The computation was run and recorded by a [*Trusted Research System*](https://transparency-certified.github.io/trace-specification/docs/tro-declaration-format#trs-description-trov-wasassembledby) (TRS), the party that vouches for what happened.
+
+- **System:** {{ trs.get("schema:name", trs.get("trov:name", "(unnamed)")) }}
+- **Description:** {{ trs.get("schema:description", trs.get("trov:description", "(none given)")) }}
+{%- if owner %}
+- **Owner:** {{ owner.get("schema:name", "") if owner is mapping else owner }}
+{%- endif %}
+{%- set contact = trs.get("schema:email", trs.get("trov:contact", "")) %}
+{%- if contact %}
+- **Contact:** {{ contact }}
+{%- endif %}
+{%- set url = trs.get("schema:url", trs.get("trov:url", "")) %}
+{%- if url %}
+- **URL:** {{ url }}
+{%- endif %}
+{%- if trs.get("rdfs:comment") %}
+- **Profile:** {{ trs["rdfs:comment"] }}
+{%- endif %}
+{#- Fields in the system's own vocabulary, scalars only, shown as recorded -#}
+{%- for k, v in trs | dictsort if ":" in k and k.split(":")[0] not in std and v is not mapping and (v is string or v is number) %}
+- **{{ k.split(":")[1] }}** {{ EXT }} (`{{ k }}`): {{ v }}
+{%- endfor %}
+{%- if trs.get("trov:publicKey") %}
+- **Signing key:** included in the TRO (see [How to verify](#how-to-verify-this-archive))
+{%- endif %}
+{%- set dc = tro.get("schema:dateCreated", "") | string %}
+- **TRO declared by:** {{ creator.get("schema:name", "") if creator is mapping else creator }}, on {{ dc[:19] | replace("T", " ") if dc else "unknown date" }}{% if tro.get("trov:createdWith") %} (with {{ tro["trov:createdWith"].get("schema:name", "") }} {{ tro["trov:createdWith"].get("schema:softwareVersion", "") }}){% endif %}
+{%- if tro.get("trov:vocabularyVersion") %}
+- **TRACE vocabulary version:** {{ tro["trov:vocabularyVersion"] }}
+{%- endif %}
+- **Description of this TRO:** {{ tro.get("schema:description", "") }}
+
+**Declared capabilities** (TRACE vocabulary, as encoded in the TRO). These are what the system can do; what it applied to each step is listed under that step in section 3.
+{% for cap in trs.get("trov:hasCapability", []) %}
+{%- set cname = cap.get("@type", "") | replace("trov:", "") %}
+- `{{ cname }}`{% if cname in CAP %}: {{ CAP[cname] }}{% endif %}
+{% else %}
+- *(no capabilities declared)*
+{% endfor %}
+
+## 2. Contents of the submitted package
+
+{%- set a0 = arrs[first_id] %}
+{%- set a0n = a0.artifacts | length %}
+
+**Arrangement {{ first_id.split("/")[-1] }}** “{{ a0.name }}” held **{{ a0n }} file{{ "s" if a0n != 1 }}**
+({{ a0.artifacts.values() | map(attribute="hash") | unique | list | length }} distinct content hashes).
+{%- if has_types %}
+
+**File types** (inferred from the MIME type recorded for each file in the TRO): {{ type_summary(a0.artifacts.keys(), types_by_arr.get(first_id, {})) }}.
+{{ ambiguous_ext(a0.artifacts.keys(), types_by_arr.get(first_id, {})) }}
+{%- endif %}
+
+{{ full_list(a0.artifacts, none, types_by_arr.get(first_id, {}), first_id) }}
+
+## 3. Workflow steps
+
+The records show {{ steps | length }} distinct workflow step{{ "s" if steps | length != 1 }}.
+{%- for s in steps %}
+{%- set trp = s.trp %}
+{%- set prev_id = s.prev_id %}
+{%- set cur_id = s.cur_id %}
+{%- set P = arrs[prev_id].artifacts if prev_id else {} %}
+{%- set C = arrs[cur_id].artifacts if cur_id else {} %}
+{%- set CT = types_by_arr.get(cur_id, {}) %}
+
+{#- counts -#}
+{%- set ns = namespace(added=[], changed=[], removed=[], same=0) %}
+{%- for p in C.keys() %}
+  {%- if p not in P %}{%- set ns.added = ns.added + [p] %}
+  {%- elif P[p].hash != C[p].hash %}{%- set ns.changed = ns.changed + [p] %}
+  {%- else %}{%- set ns.same = ns.same + 1 %}{%- endif %}
+{%- endfor %}
+{%- for p in P.keys() if p not in C %}{%- set ns.removed = ns.removed + [p] %}{%- endfor %}
+
+### Step {{ loop.index }}: {{ trp.description }}
+
+- **Ran:** {{ (trp.started or "")[:19] | replace("T", " ") }} to {{ (trp.ended or "")[:19] | replace("T", " ") }} ({{ duration(trp.started, trp.ended) or "duration unknown" }}, as recorded by the TRS)
+- **Input:** {{ arr_label(prev_id) if prev_id else "?" }} → **Output:** {{ arr_label(cur_id) if cur_id else "?" }}
+{%- set raw = s.raw %}
+{%- set args = s.args %}
+{%- set image = s.image %}
+{#- command line actually run, from the run settings -#}
+{%- set ep = args.split('"entrypoint": [')[1].split("]")[0].replace('", "', " ").replace('"', "") if '"entrypoint": [' in args else "" %}
+{%- set cmd = (jstr(args, "command") | string).strip("'\"") %}
+{%- set cmd = '"' ~ cmd ~ '"' if " " in cmd else cmd %}
+{%- set wd = jstr(args, "working_dir") | string %}
+{%- if ep or cmd %}
+- **Command** {{ EXT }}: `{{ (ep ~ " " ~ cmd) | trim }}`{% if wd %}, started in `{{ wd }}`{% endif %}
+{%- endif %}
+{%- if image %}
+- **Environment** {{ EXT }}: Docker container `{{ image }}`{% if raw.get("sivacor:OperatingSystem") %}; host system {{ raw["sivacor:OperatingSystem"] }}{% endif %}{% if raw.get("sivacor:Architecture") %}, {{ raw["sivacor:Architecture"] }}{% endif %}{% if raw.get("sivacor:Processor") %}, {{ raw["sivacor:Processor"] }}{% endif %}{% if raw.get("sivacor:NCPU") %}, {{ raw["sivacor:NCPU"] }} CPUs{% endif %}{% if raw.get("sivacor:MemTotal") %}, {{ bytes(raw["sivacor:MemTotal"]) }} RAM{% endif %}{% if raw.get("sivacor:RequestedMemoryGB") %} ({{ raw["sivacor:RequestedMemoryGB"] }} GB requested for the step){% endif %}
+{%- else %}
+- **Environment:** no container recorded for this step
+{%- endif %}
+{%- if raw.get("sivacor:CPUSecondsTotal") is not none or raw.get("sivacor:MaxMemoryUsage") %}
+- **Resources used** {{ EXT }}:
+  {%- if raw.get("sivacor:StartedAt") and raw.get("sivacor:FinishedAt") %} container ran {{ duration(raw["sivacor:StartedAt"], raw["sivacor:FinishedAt"]) }};{% endif %}
+  {%- if raw.get("sivacor:CPUSecondsTotal") is not none %}
+    {%- set cpu = raw["sivacor:CPUSecondsTotal"] | float %} {{ (cpu / 3600) | round(1) ~ " CPU-hours" if cpu >= 5400 else (cpu / 60) | round(1) ~ " CPU-minutes" if cpu >= 90 else cpu | round(1) ~ " CPU-seconds" }};{% endif %}
+  {%- if raw.get("sivacor:MaxCPUPercent") %} peak {{ ((raw["sivacor:MaxCPUPercent"] | float) / 100) | round(1) }} cores busy;{% endif %}
+  {%- if raw.get("sivacor:MaxMemoryUsage") %} peak memory {{ bytes(raw["sivacor:MaxMemoryUsage"]) }};{% endif %}
+  {%- if raw.get("sivacor:MaxDiskUsage") %} peak disk {{ bytes(raw["sivacor:MaxDiskUsage"]) }}{% endif %}
+{%- endif %}
+{%- set details = [] %}
+{%- if raw.get("sivacor:ImageRepoDigests") %}
+  {%- set _ = details.append("**Image digest** " ~ EXT ~ ": `" ~ raw["sivacor:ImageRepoDigests"][0] ~ "`" ~ ((", " ~ bytes(raw["sivacor:ImageSize"])) if raw.get("sivacor:ImageSize") else "")) %}
+{%- endif %}
+{%- if raw.get("sivacor:KernelVersion") or raw.get("sivacor:OSType") %}
+  {%- set _ = details.append("**Host kernel** " ~ EXT ~ ": " ~ (raw.get("sivacor:OSType", "") ~ " " ~ raw.get("sivacor:KernelVersion", "")) | trim) %}
+{%- endif %}
+{%- if raw.get("sivacor:RequestedDiskGB") or raw.get("sivacor:WorkspaceDiskTotal") %}
+  {%- set dk = [] %}
+  {%- if raw.get("sivacor:RequestedDiskGB") %}{% set _ = dk.append(raw["sivacor:RequestedDiskGB"] | string ~ " GB requested") %}{% endif %}
+  {%- if raw.get("sivacor:WorkspaceDiskTotal") %}{% set _ = dk.append("workspace " ~ bytes(raw["sivacor:WorkspaceDiskTotal"])) %}{% endif %}
+  {%- set _ = details.append("**Disk** " ~ EXT ~ ": " ~ dk | join("; ")) %}
+{%- endif %}
+{%- if args %}
+{%- set ro = jraw(args, "read_only") | string %}
+{%- set user = jstr(args, "user") | string %}
+{%- set mem = jraw(args, "mem_limit") | string %}
+{%- set mounts = [] %}
+{%- for part in args.split('"Target": "')[1:] %}
+  {%- set _ = mounts.append("`" ~ part.split('"')[0] ~ "` (" ~ ("read-only" if '"ReadOnly": true' in part.split("}")[0] else "read-write") ~ ")") %}
+{%- endfor %}
+{%- set parts = [] %}
+{%- if ro == "true" %}{% set _ = parts.append("system files read-only") %}{% elif ro == "false" %}{% set _ = parts.append("system files writable") %}{% endif %}
+{%- if user %}{% set _ = parts.append(("runs as root" if user.split(":")[0] in ("0", "root") else "runs as an unprivileged user") ~ " (`" ~ user ~ "`)") %}{% endif %}
+{%- if mem and mem not in ("None", "null") %}{% set _ = parts.append("memory capped at " ~ bytes(mem)) %}{% endif %}
+{%- if s.net_off in ("true", "false") %}{% set _ = parts.append("network access " ~ ("disabled" if s.net_off == "true" else "enabled")) %}{% endif %}
+{%- if mounts %}{% set _ = parts.append("writable/visible locations: " ~ mounts | join(", ")) %}{% endif %}
+{%- if parts %}{% set _ = details.append("**Container settings** " ~ EXT ~ ": " ~ parts | join("; ")) %}{% endif %}
+{%- endif %}
+{%- if s.n_ext %}
+  {%- set _ = details.append("**Further fields**: the TRO records " ~ s.n_ext ~ " more field" ~ ("s" if s.n_ext != 1 else "") ~ " for this step in another vocabulary; they are not interpreted or shown here.") %}
+{%- endif %}
+{%- if details %}
+
+<details>
+<summary>System details</summary>
+
+{% for d in details %}
+- {{ d }}
+{%- endfor %}
+
+</details>
+{%- endif %}
+
+**TRS attestations for this step:**
+{%- for c in s.attested %}
+- ✓ {{ CAP_STEP.get(c, c) }} (`{{ s.attr_types[loop.index0] }}`, warranted by `{{ c }}`)
+{%- endfor %}
+{%- for c in s.missing %}
+- ✗ {{ CAP_NOUN.get(c, c) }}: not attested, so, by inference, not enforced (`{{ c }}` not invoked)
+  {%- if c == "CanProvideInternetIsolation" and s.net_off == "false" %}. The run settings {{ EXT }} also record network access as enabled (`network_disabled: false`).{% endif %}
+{%- endfor %}
+{%- if not s.attested and not s.missing %}
+- *(nothing attested for this step, and no capabilities declared)*
+{%- endif %}
+
+**Change relative to the previous arrangement:**
+{{ ST.added.glyph }} **{{ ns.added | length }}** added ·
+{{ ST.changed.glyph }} **{{ ns.changed | length }}** changed ·
+{{ ST.removed.glyph }} **{{ ns.removed | length }}** removed ·
+{{ ST.unchanged.glyph }} {{ ns.same }} unchanged
+{%- if ns.added and has_types %}
+
+Added (types inferred from the TRO's MIME types): {{ type_summary(ns.added, CT) }}.
+{{ ambiguous_ext(ns.added, CT) }}
+{%- endif %}
+{{ path_list("Added files", ns.added, "added") }}
+{{- path_list("Changed files", ns.changed, "changed") }}
+{{- path_list("Removed files", ns.removed, "removed") }}
+{{ full_list(C, P, CT, cur_id) }}
+{%- endfor %}
+
+## 4. Summary analysis
+
+Comparing the final **{{ arr_label(last_id) }}** with the submitted **{{ arr_label(first_id) }}**.
+
+{%- set A = arrs[first_id].artifacts %}
+{%- set Z = arrs[last_id].artifacts %}
+{%- set ZT = types_by_arr.get(last_id, {}) %}
+{%- set net = namespace(added=[], changed=[], removed=[], same=0) %}
+{%- for p in Z.keys() %}
+  {%- if p not in A %}{%- set net.added = net.added + [p] %}
+  {%- elif A[p].hash != Z[p].hash %}{%- set net.changed = net.changed + [p] %}
+  {%- else %}{%- set net.same = net.same + 1 %}{%- endif %}
+{%- endfor %}
+{%- for p in A.keys() if p not in Z %}{%- set net.removed = net.removed + [p] %}{%- endfor %}
+
+Start: **{{ A | length }}** files. End: **{{ Z | length }}** files.
+
+{{ ST.added.glyph }} **{{ net.added | length }}** added ·
+{{ ST.changed.glyph }} **{{ net.changed | length }}** changed ·
+{{ ST.removed.glyph }} **{{ net.removed | length }}** removed ·
+{{ ST.unchanged.glyph }} {{ net.same }} unchanged
+{%- if net.added and has_types %}
+
+Added by the computation (types inferred from the TRO's MIME types): {{ type_summary(net.added, ZT) }}.
+{{ ambiguous_ext(net.added, ZT) }}
+{%- endif %}
+{{ path_list("Added files", net.added, "added") }}
+{{- path_list("Changed files", net.changed, "changed") }}
+{{- path_list("Removed files", net.removed, "removed") }}
+{{ full_list(Z, A, ZT, last_id) }}
+
+## How to verify this archive
+
+This report is a human-readable version of the authoritative records of the TRO: the declaration (`.jsonld`), its signature (`.sig`) and its trusted timestamp (`.tsr`). Anyone can check, independently of the TRS, that the files delivered are exactly the files declared.
+{%- set decl = verification.declaration if verification is defined and verification.declaration else "tro/TRO.jsonld" %}
+{%- if verification is defined %}
+
+### Signature check done when this report was generated
+
+{% if verification.ok %}✓ **The signature is valid.** The TRS's public key was {{ verification.key_source }}.{% else %}✗ **The signature check failed** (exit status {{ verification.exit_code }}). Do not rely on this archive until the cause is understood.{% endif %} Checked {{ verification.checked_at }}{% if verification.tro_utils_version %} with tro-utils {{ verification.tro_utils_version }}{% endif %}.
+{%- if verification.ok and verification.embedded_key and not verification.fingerprint_pinned %} The key embedded in the TRO shows only that the TRO has not been altered since it was signed, not who signed it; compare the key's fingerprint with one the TRS publishes.
+{%- endif %}
+
+<details>
+<summary>Command and output</summary>
+
+```bash
+{{ verification.command }}
+```
+
+```text
+{{ verification.output }}
+```
+
+</details>
+{%- endif %}
+{%- set fp = comp.get("trov:hasFingerprint", {}).get("trov:hash", {}) %}
+{%- if fp.get("trov:hashValue") %}
+
+**Fingerprint of all declared file contents** (`{{ fp.get("trov:hashAlgorithm", "") }}`): `{{ fp["trov:hashValue"] }}`. This single value changes if any declared file's content changes; it is covered by the signature.
+{%- endif %}
+
+### Checking it yourself
+
+Follow the verification commands in the [tro-utils documentation](https://tro-utils.readthedocs.io/en/latest/usage.html#commands) (`verify-package`, `verify-signature`, `verify-timestamp`).
+{%- set sig = decl[:-7] ~ ".sig" if decl.endswith(".jsonld") else decl ~ ".sig" %}
+
+Checking the signature needs the TRS's public key, which is deliberately **not** part of this archive. Obtain it from the locations that the TRS designates on its own website{% if url %} ({{ url }}){% endif %}, and before relying on it, compare its fingerprint with the one the TRS publishes there.
+
+<details>
+<summary>Commands for this archive</summary>
+
+```bash
+# 1. Files: do the delivered files match the final arrangement?
+tro-utils verify-package {{ decl }} <DIRECTORY-WITH-THE-FILES> --arrangement-id {{ last_id }} --verbose
+
+# 2. The TRS's public key, from where the TRS designates; use the line that applies
+gpg --auto-key-locate clear,nodefault,wkd --locate-keys <ADDRESS>     # Web Key Directory
+gpg --keyserver <KEY-SERVER> --recv-keys <FINGERPRINT>                # key server
+gpg --import <KEY-FILE>                                               # key file
+#    then compare its fingerprint with the one the TRS publishes
+gpg --fingerprint <FINGERPRINT>
+
+# 3. Signature, checked with GnuPG alone ...
+gpg --verify {{ sig }} {{ decl }}
+#    ... or with tro-utils, against your keyring and that fingerprint
+tro-utils verify-signature {{ decl }} --fingerprint <FINGERPRINT>
+
+# 4. Trusted timestamp
+tro-utils verify-timestamp {{ decl }}
+{%- if trs.get("trov:publicKey") %}
+
+# For comparison: the key embedded in the TRO (requires jq); its fingerprint
+# must be the same as in step 2
+jq -r '."@graph"[0]."trov:wasAssembledBy"."trov:publicKey"' {{ decl }} | gpg --show-keys
+{%- endif %}
+```
+
+</details>
+
+Notes:
+- Only the final {{ arr_label(last_id) }} (`{{ last_id }}`) is expected to match the delivered files. Earlier arrangements describe intermediate states that are not shipped.
+- Times are as recorded in the TRO; where it gives no time zone, none is shown.
+- This report was generated with: {% if verification is defined and verification.generated_with %}`{{ verification.generated_with }}`{% else %}`tro-utils --declaration {{ decl }} report --template human-readable-report.jinja2 --output REPORT.md`{% endif %}.
