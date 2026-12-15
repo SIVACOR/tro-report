@@ -41,7 +41,7 @@
   "CanProvideInternetIsolation": "Can cut the step off from the internet",
   "CanRecordInternetAccess": "Records any internet access made by a step",
   "CanPreventAuthorIntervention": "Prevents the author from intervening while a step runs",
-  "CanEnforceCapabilitiesTechnically": "Enforces the above by technical means, not by policy"
+  "CanEnforceCapabilitiesTechnically": "Enforces the above by technical means"
 } -%}
 {#- ... and what it attests it DID for one step (section 3), keyed by the capability that warrants it -#}
 {%- set CAP_STEP = {
@@ -344,7 +344,7 @@ The computation was run and recorded by a [*Trusted Research System*](https://tr
 {%- endif %}
 - **Description of this TRO:** {{ tro.get("schema:description", "") }}
 
-**Declared capabilities** (TRACE vocabulary, as encoded in the TRO). These are what the system can do; what it applied to each step is listed under that step in section 3.
+**Declared capabilities** (what the system can do)
 {% for cap in trs.get("trov:hasCapability", []) %}
 {%- set cname = cap.get("@type", "") | replace("trov:", "") %}
 - `{{ cname }}`{% if cname in CAP %}: {{ CAP[cname] }}{% endif %}
@@ -465,7 +465,7 @@ The records show {{ steps | length }} distinct workflow step{{ "s" if steps | le
 - ✓ {{ CAP_STEP.get(c, c) }} (`{{ s.attr_types[loop.index0] }}`, warranted by `{{ c }}`)
 {%- endfor %}
 {%- for c in s.missing %}
-- ✗ {{ CAP_NOUN.get(c, c) }}: not attested, so, by inference, not enforced (`{{ c }}` not invoked)
+- ✗ {{ CAP_NOUN.get(c, c) }}: not attested (`{{ c }}` not invoked)
   {%- if c == "CanProvideInternetIsolation" and s.net_off == "false" %}. The run settings {{ EXT }} also record network access as enabled (`network_disabled: false`).{% endif %}
 {%- endfor %}
 {%- if not s.attested and not s.missing %}

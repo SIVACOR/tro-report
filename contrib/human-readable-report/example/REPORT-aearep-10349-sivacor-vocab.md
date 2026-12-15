@@ -37,7 +37,7 @@ The computation was run and recorded by a [*Trusted Research System*](https://tr
 - **TRACE vocabulary version:** 0.1
 - **Description of this TRO:** SIVACOR Run
 
-**Declared capabilities** (TRACE vocabulary, as encoded in the TRO). These are what the system can do; what it applied to each step is listed under that step in section 3.
+**Declared capabilities** (what the system can do)
 
 - `CanIsolateEnvironment`: Runs each step in an isolated environment
 
@@ -45,7 +45,7 @@ The computation was run and recorded by a [*Trusted Research System*](https://tr
 
 - `CanPreventAuthorIntervention`: Prevents the author from intervening while a step runs
 
-- `CanEnforceCapabilitiesTechnically`: Enforces the above by technical means, not by policy
+- `CanEnforceCapabilitiesTechnically`: Enforces the above by technical means
 
 
 ## 2. Contents of the submitted package
@@ -727,7 +727,7 @@ The records show 2 distinct workflow steps.
 - ✓ Ran in an isolated environment (`EnvironmentIsolation`, warranted by `CanIsolateEnvironment`)
 - ✓ Ran without intervention by the author (`NonInteractiveExecution`, warranted by `CanPreventAuthorIntervention`)
 - ✓ The above were enforced technically (`CapabilitiesTechnicallyEnforced`, warranted by `CanEnforceCapabilitiesTechnically`)
-- ✗ Internet isolation: not attested, so, by inference, not enforced (`CanProvideInternetIsolation` not invoked). The run settings ‡ also record network access as enabled (`network_disabled: false`).
+- ✗ Internet isolation: not attested (`CanProvideInternetIsolation` not invoked). The run settings ‡ also record network access as enabled (`network_disabled: false`).
 
 **Change relative to the previous arrangement:**
 🟦 ＋ **3070** added ·
@@ -8100,10 +8100,10 @@ Added (types inferred from the TRO's MIME types): 1396 binary (possibly data), 8
 - **Environment:** no container recorded for this step
 
 **TRS attestations for this step:**
-- ✗ Environment isolation: not attested, so, by inference, not enforced (`CanIsolateEnvironment` not invoked)
-- ✗ Internet isolation: not attested, so, by inference, not enforced (`CanProvideInternetIsolation` not invoked)
-- ✗ Prevention of author intervention: not attested, so, by inference, not enforced (`CanPreventAuthorIntervention` not invoked)
-- ✗ Technical enforcement: not attested, so, by inference, not enforced (`CanEnforceCapabilitiesTechnically` not invoked)
+- ✗ Environment isolation: not attested (`CanIsolateEnvironment` not invoked)
+- ✗ Internet isolation: not attested (`CanProvideInternetIsolation` not invoked)
+- ✗ Prevention of author intervention: not attested (`CanPreventAuthorIntervention` not invoked)
+- ✗ Technical enforcement: not attested (`CanEnforceCapabilitiesTechnically` not invoked)
 
 **Change relative to the previous arrangement:**
 🟦 ＋ **0** added ·
